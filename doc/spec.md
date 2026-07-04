@@ -69,11 +69,10 @@ Internal signals:
 
 ## FSM / Pipeline Stages
 
-The FSM is controlled by:
-- `busy` (operation in progress)
-- `counter` (stage number 1..7)
+All FSM state variables and internal data registers must be declared as global module-level signals or within clearly separated, 
+named procedural blocks to ensure error-free compilation with standard toolchains. 
+All stage actions are performed inside a single sequential always block using case(counter).
 
-All stage actions are performed inside a single sequential always block using `case(counter)`.
 
 ### Stage 1 — Unpack
 - Extract mantissas into 24-bit regs (initially `{1'b0, frac}`).
@@ -81,27 +80,26 @@ All stage actions are performed inside a single sequential always block using `c
 - Capture signs.
 
 ### Stage 2 — Special classification + denormal setup
-- Checks operand classes using `a_is_nan`, `a_is_inf`, `a_is_zero`, etc. (derived from `a_r/b_r` fields).
+- Implement explicit state-machine branches to handle the complete identification of special input conditions (NaN, Infinity, Zero) using your derived classification wires.
+- If a special condition is detected, a dedicated special_case flag and a special_z value register must be written to capture the expected constant outputs (e.g., 32'h7FC0_0000 for NaN). This flag will bypass operational arithmetic in subsequent stages.
 - For normal operation:
-  - If exponent is nonzero => sets implicit leading 1: `a_m[23] = 1`.
-  - If exponent is zero (subnormal) => forces exponent to -126 (subnormal exponent baseline).
-
-> If you restrict inputs to **normal numbers only**, then:
-> - `expA` and `expB` are always 1..254,
-> - hidden-one insertion always happens,
-> - special logic is bypassed in practice.
+  - If exponent is nonzero => sets implicit leading 1: a_m[23] = 1.
+  - If exponent is zero (subnormal) => forces exponent to -126 (subnormal exponent baseline)
 
 ### Stage 3 — Input normalization (lightweight)
+- Controlled by the special_case bypass. If special_case is active, skip calculation
 - If mantissa MSB is not set, shift left and decrement exponent.
 - This is mainly relevant for denormal handling; for strictly normal inputs, this typically does nothing.
 
 ### Stage 4 — Multiply core
+- Controlled by the special_case bypass.
 - Compute result sign: `z_s = a_s ^ b_s`
 - Exponent add: `z_e = a_e + b_e + 1`
 - Mantissa product: `product = a_m * b_m * 4`
   - The `*4` scaling aligns the product for extraction into `{z_m, G, R, S}`.
 
 ### Stage 5 — Extract mantissa + rounding bits
+- Controlled by the special_case bypass.
 - `z_m = product[49:26]`
 - `guard_bit = product[25]`
 - `round_bit = product[24]`
@@ -109,20 +107,26 @@ All stage actions are performed inside a single sequential always block using `c
 
 ### Stage 6 — Normalize + Round-to-Nearest-Even (RNE)
 This stage performs:
+- Controlled by the special_case bypass. This stage contains tight single-cycle sequential dependencies. To resolve calculations properly without stale register evaluation or off-by-one errors, intermediate calculations must use temporary blocking logic variables (=) to ensure data dependencies resolve fully before assigning back to non-blocking pipeline registers (<=).
 1. **Underflow alignment** toward exponent -126:
-   - Computes shift amount `sh = (-126 - z_e)` when `z_e < -126`.
-   - Shifts mantissa right and accumulates shifted-out bits into sticky.
+   - Underflow testing and shift right alignment must be computed before checking or executing normal mantissa left-shifting.
+   - When z_e < -126, compute shift amount sh = (-126 - z_e).
+   - Perform the right shift. Do not omit or truncate paths for shifts greater than 3 bits. You must implement either a loop bound structure over 24 bits or
+   a complete case selection matrix to correctly evaluate all dropped data, guard_bit, round_bit, and accumulated sticky bits concurrently.
+   - Force the exponent register to -126.
+
 2. **Normalize** if MSB missing:
-   - Left-shifts mantissa while adjusting exponent, carrying guard into LSB.
+   - left-shift mantissa while adjusting exponent, carrying guard into LSB
 3. **RNE rounding**:
-   - If `G == 1` and `(R || S || LSB)` then increment mantissa.
-   - Handles carry-out from rounding:
-     - If rounding overflows mantissa, set mantissa to 0x800000 and increment exponent.
+   - Evaluate your unified intermediate variables: If G == 1 and (R || S || LSB) then increment mantissa.
+   - Handles carry-out from rounding: 
+    - If rounding overflows mantissa (== 24'hFFFFFF or carry out), set mantissa to 0x800000 and increment exponent.
 
 ### Stage 7 — Pack
+- Special Path: If special_case was flagged, drive z <= special_z directly
 - For normal path:
   - Pack sign, biased exponent, fraction.
-  - If exponent indicates overflow -> output INF.
+  - If exponent indicates overflow (z_e >= 128) -> output INF ({z_s, 8'hFF, 23'h0}).
   - If exponent indicates exact denorm boundary -> force exponent field to 0 (denormal/zero representation).
 - Asserts `out_valid` for one cycle and clears `busy`.
 
@@ -140,3 +144,4 @@ Recommended testbench behavior for this handshake design:
 - Generate only normal operands,
 
 ---
+
