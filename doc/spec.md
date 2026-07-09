@@ -49,7 +49,6 @@ A safe expectation for system-level timing is:
 ### Throughput
 - **Not pipelined** (single-issue).
 - Max throughput is **1 result per 7 cycles** (assuming `valid` is asserted only when idle).
-
 ---
 
 ## Internal Data Model (IEEE-754 binary32)
@@ -63,7 +62,7 @@ Internal signals:
 - `a_e, b_e, z_e`: signed exponent in *unbiased* domain (stored as 10-bit regs, used with `$signed`)
 - `a_m, b_m, z_m`: mantissas extended to 24-bit with hidden 1 when applicable
 - `product`: 50-bit product of mantissas
-- `guard_bit`, `round_bit`, `sticky`: rounding support bits for RNE
+- `guard_bit`, `round_bit`, `sticky`: rounding support bits for RNE.
 
 ---
 
